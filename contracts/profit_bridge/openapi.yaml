@@ -1,0 +1,305 @@
+openapi: 3.1.0
+info:
+  title: profit-bridge
+  version: "0.1.0"
+  description: >
+    REST v1 contract for the Profit bridge. The bridge is a thin gateway
+    between its clients and Nelogica's ProfitDLL on Windows: it has no
+    strategy, signal, portfolio or model of its own. This document is the
+    source of truth for the bridge server and for every client. Version
+    0.1.0 reads the history of trades; it sends no orders.
+    Every 4xx and 5xx response is a Problem Details document (RFC 9457,
+    application/problem+json); docs/errors.md lists the problem types.
+servers:
+  - url: "http://{host}:{port}"
+    variables:
+      host:
+        default: 127.0.0.1
+      port:
+        default: "8766"
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      summary: The bridge's backend and the state of each connection of the DLL.
+      responses:
+        "200":
+          description: Health snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /v1/trades:
+    get:
+      operationId: getTrades
+      summary: Trades of a date range, one window of time per page.
+      description: >
+        The trades of a symbol with from_time_msc <= time_msc < to_time_msc,
+        oldest first. The bridge cuts the range into windows of a fixed span
+        of time (PROFIT_BRIDGE_HISTORY_WINDOW_SECONDS) and asks the DLL for one
+        window per request, so total_pages follows from the dates and is the
+        same on every page. A window over a night or a holiday holds no trades;
+        only next_page null ends the range. The DLL's server refuses a range
+        that starts too far back (history-period-limit).
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: The ticker as the DLL knows it, such as WINZ26 or PETR4.
+          schema: { type: string, minLength: 1 }
+        - name: exchange
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/Exchange" }
+        - name: from_time_msc
+          in: query
+          required: true
+          description: Start of the range, inclusive, in milliseconds since the Unix epoch.
+          schema: { type: integer, minimum: 0 }
+        - name: to_time_msc
+          in: query
+          required: true
+          description: End of the range, exclusive, in milliseconds since the Unix epoch.
+          schema: { type: integer, minimum: 1 }
+        - name: page
+          in: query
+          required: false
+          description: The page to read, from 1 to total_pages; 1 when omitted.
+          schema: { type: integer, minimum: 1, default: 1 }
+      responses:
+        "200":
+          description: The trades of one window, oldest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TradesPage" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "502": { $ref: "#/components/responses/DllError" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+        "504": { $ref: "#/components/responses/HistoryTimeout" }
+components:
+  responses:
+    NotFound:
+      description: The DLL does not know the symbol on that exchange.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unprocessable:
+      description: >
+        An invalid query value (validation-error, `errors` locates each one),
+        or a range the DLL's server refuses because it starts too far back
+        (history-period-limit).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    InternalError:
+      description: The bridge failed; the body never quotes the cause.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    DllError:
+      description: The DLL returned a code the bridge does not map; `nl_code` holds it.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    ServiceUnavailable:
+      description: >
+        The DLL is not logged in, not activated or not connected to market
+        data. `retryable` is true and Retry-After says when to try again.
+      headers:
+        Retry-After: { $ref: "#/components/headers/Retry-After" }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    HistoryTimeout:
+      description: >
+        The DLL did not end the history request within
+        PROFIT_BRIDGE_HISTORY_TIMEOUT_SECONDS. `retryable` is true.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  headers:
+    Retry-After:
+      description: Seconds to wait before repeating the request (RFC 9110 §10.2.3).
+      schema: { type: integer, minimum: 0 }
+  schemas:
+    Decimal:
+      type: string
+      description: >
+        A base-10 decimal amount in fixed-point form, always a string (never a
+        bare JSON number) so a client's JSON parser cannot round it through
+        float (rule 33).
+      pattern: "^-?[0-9]+(\\.[0-9]+)?$"
+    Exchange:
+      type: string
+      description: The DLL's exchange code. B is B3's equities segment, F its derivatives (BM&F).
+      enum: [B, F]
+    Problem:
+      type: object
+      description: >
+        A Problem Details document (RFC 9457), the body of every 4xx and 5xx
+        response, sent as application/problem+json. `type`, `title`, `status`,
+        `detail` and `instance` are the standard members; the rest are
+        extension members of this bridge. A client must ignore members it
+        does not know.
+      required: [type, title, status, detail, code, retryable]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          description: >
+            Identifies the kind of problem; compared as a string, never
+            dereferenced. `urn:profit-bridge:problem:<name>` for the bridge's
+            own kinds, `about:blank` for a status the HTTP layer raised with
+            nothing to add (unknown path, method not allowed).
+          examples: ["urn:profit-bridge:problem:symbol-not-found"]
+        title:
+          type: string
+          description: Short summary of the kind of problem; the same for every occurrence.
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: The HTTP status code of this response.
+        detail:
+          type: string
+          description: What went wrong in this occurrence, for a person to read.
+        instance:
+          type: string
+          format: uri-reference
+          description: The path of the request that failed.
+        code:
+          type: string
+          description: Stable machine-readable name of the kind of problem, one per `type`.
+        retryable:
+          type: boolean
+          description: True when repeating the same request later can succeed.
+        nl_code:
+          type: ["integer", "null"]
+          description: The NL_* return code of the DLL call that failed, when one did.
+        errors:
+          type: array
+          description: Present on a validation problem, one entry per invalid value.
+          items: { $ref: "#/components/schemas/ProblemFieldError" }
+    ProblemFieldError:
+      type: object
+      description: >
+        One invalid value. A value in the request body is located by
+        `pointer`; a query, path or header value by `in` and `parameter`.
+      required: [detail]
+      properties:
+        detail: { type: string }
+        pointer:
+          type: string
+          description: JSON Pointer (RFC 6901) into the request body, in URI-fragment form.
+        in:
+          type: string
+          enum: [query, path, header, cookie]
+        parameter: { type: string }
+    HealthResponse:
+      type: object
+      description: >
+        `login`, `activation` and `market_data` are the last result the DLL
+        reported for each connection, by name, or null before its first
+        report. A result the bridge has no name for reads `CODE_<n>`.
+      required: [status, backend, market_data_connected, login, activation, market_data]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+          description: ok when market data is connected, degraded otherwise.
+        backend:
+          type: string
+          enum: [fake, real]
+          description: fake serves the deterministic demo data of the fake DLL.
+        market_data_connected:
+          type: boolean
+          description: Login CONNECTED, activation VALID and market data CONNECTED.
+        login:
+          type: ["string", "null"]
+          examples: [CONNECTED, INVALID, INVALID_PASSWORD, BLOCKED_PASSWORD, EXPIRED_PASSWORD]
+        activation:
+          type: ["string", "null"]
+          examples: [VALID, INVALID]
+        market_data:
+          type: ["string", "null"]
+          examples: [DISCONNECTED, CONNECTING, WAITING, NOT_LOGGED, CONNECTED]
+    TradesPage:
+      type: object
+      required:
+        - symbol
+        - exchange
+        - from_time_msc
+        - to_time_msc
+        - page
+        - total_pages
+        - next_page
+        - trades
+      properties:
+        symbol: { type: string }
+        exchange: { $ref: "#/components/schemas/Exchange" }
+        from_time_msc: { type: integer }
+        to_time_msc: { type: integer }
+        page: { type: integer, minimum: 1 }
+        total_pages: { type: integer, minimum: 1 }
+        next_page:
+          type: ["integer", "null"]
+          description: The page after this one; null on the last page.
+        trades:
+          type: array
+          items: { $ref: "#/components/schemas/Trade" }
+    Trade:
+      type: object
+      required:
+        - symbol
+        - exchange
+        - time_msc
+        - trade_number
+        - price
+        - quantity
+        - volume
+        - buy_agent
+        - sell_agent
+        - trade_type
+        - aggressor
+        - edit
+      properties:
+        symbol: { type: string }
+        exchange: { $ref: "#/components/schemas/Exchange" }
+        time_msc:
+          type: integer
+          description: When the trade happened, in milliseconds since the Unix epoch, UTC.
+        trade_number:
+          type: integer
+          description: The trade's number as the DLL reports it.
+        price: { $ref: "#/components/schemas/Decimal" }
+        quantity:
+          type: integer
+          description: Contracts or shares traded.
+        volume:
+          $ref: "#/components/schemas/Decimal"
+          description: The financial volume of the trade as the DLL reports it.
+        buy_agent:
+          type: integer
+          description: The DLL's id of the buying broker.
+        sell_agent:
+          type: integer
+          description: The DLL's id of the selling broker.
+        trade_type:
+          type: string
+          description: >
+            The DLL's trade type by name (CROSS_TRADE, AGGRESSOR_BUYER,
+            AGGRESSOR_SELLER, AUCTION, RLP and others), or CODE_<n> for a
+            code the bridge has no name for.
+        aggressor:
+          type: ["string", "null"]
+          enum: [BUY, SELL, null]
+          description: >
+            The side that took liquidity: BUY for AGGRESSOR_BUYER, SELL for
+            AGGRESSOR_SELLER, null for every other trade type.
+        edit:
+          type: boolean
+          description: >
+            The DLL flagged this record as an edit (TC_IS_EDIT). What an edit
+            changes has not yet been read on a real DLL.
