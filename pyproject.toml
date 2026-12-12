@@ -1,0 +1,98 @@
+[project]
+name = "profit-bridge"
+version = "0.1.0"
+description = "Isolated gateway for Nelogica's ProfitDLL on Windows."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi==0.141.1",
+    "pydantic==2.13.5",
+    "uvicorn==0.54.0",
+    "tzdata==2026.4; sys_platform == 'win32'",
+]
+
+[build-system]
+requires = ["uv_build==0.12.11"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+python_files = ["test_*.py"]
+addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers"]
+
+[tool.pyright]
+include = ["src", "tests", "tools"]
+typeCheckingMode = "strict"
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+
+[dependency-groups]
+dev = [
+    "commitizen>=4.18.1,<5",
+    "httpx2==2.16.0",
+    "import-linter>=2.9,<3",
+    "jsonschema==4.26.0",
+    "pyright[nodejs]>=1.1.414,<2",
+    "pytest>=9,<10",
+    "pyyaml==6.0.3",
+    "ruff>=0.16.8,<1",
+    "types-pyyaml==6.0.12.20260906",
+]
+
+[tool.importlinter]
+root_package = "profit_bridge"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Only the ABI module and the real client load the native library"
+type = "forbidden"
+source_modules = ["profit_bridge"]
+forbidden_modules = ["ctypes"]
+ignore_imports = [
+    "profit_bridge.profit.abi -> ctypes",
+    "profit_bridge.profit.real_client -> ctypes",
+]
+# A graph without the authorized edges (an isolated fixture) must not fail the contract.
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+name = "The service reaches the DLL only through the ProfitClient protocol"
+type = "forbidden"
+source_modules = ["profit_bridge.api", "profit_bridge.core"]
+forbidden_modules = [
+    "profit_bridge.profit.abi",
+    "profit_bridge.profit.real_client",
+    "profit_bridge.profit.fake_client",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["profit_bridge"]
+known-local-folder = ["testkit"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+# Conventional Commits, the version and the changelog (CONTRIBUTING.md).
+[tool.commitizen]
+name = "cz_conventional_commits"
+message_length_limit = 100
+version_scheme = "semver2"
+version_provider = "uv"
+tag_format = "v$version"
+update_changelog_on_bump = true
+changelog_file = "CHANGELOG.md"
+major_version_zero = true
+annotated_tag = true
+bump_message = "chore(version): v$new_version"
+changelog_incremental = true
