@@ -1,6 +1,6 @@
 [project]
 name = "profit-bridge"
-version = "0.0.0"
+version = "0.1.0"
 description = "Isolated gateway for Nelogica's ProfitDLL on Windows."
 readme = "README.md"
 requires-python = ">=3.14"
